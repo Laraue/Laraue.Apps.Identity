@@ -4,7 +4,9 @@ using Laraue.Apps.Identity.Services.Metrics;
 using Laraue.Apps.Identity.Services.Resources;
 using Laraue.Core.DateTime.Services.Abstractions;
 using Laraue.Core.Exceptions.Web;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 // UserIdentityService.cs (this business-logic class) shares its name with the DataAccess entity
@@ -156,14 +158,48 @@ public interface IUserIdentityService
         Guid userId,
         UserProfileUpdate update,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sets the password of the email/password account <paramref name="email"/> (BRD-383): creates a new
+    /// global user with the account if the email is unknown, otherwise replaces the account's password.
+    /// Either way, records <paramref name="serviceId"/> as used by the user. The email is stored
+    /// lower-cased. Throws <see cref="BadRequestException"/> for an invalid email or password.
+    /// </summary>
+    Task<ServiceUser> SetPasswordAccountAsync(
+        ServiceId serviceId,
+        string email,
+        string password,
+        SignUpAttribution signUp,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The global user the email/password pair belongs to, or null for an unknown email or a wrong
+    /// password - deliberately the same answer, which takes about as long either way. Records
+    /// <paramref name="serviceId"/> as used by the user on success.
+    /// </summary>
+    Task<Guid?> AuthenticateByPasswordAsync(
+        ServiceId serviceId,
+        string email,
+        string password,
+        CancellationToken cancellationToken);
 }
 
 public class UserIdentityService(
     DatabaseContext context,
     IDateTimeProvider dateTimeProvider,
     IdentityMetrics metrics,
-    IOptions<SignUpSourceOptions> signUpSourceOptions) : IUserIdentityService
+    IOptions<SignUpSourceOptions> signUpSourceOptions,
+    ILogger<UserIdentityService> logger) : IUserIdentityService
 {
+    public const int PasswordMinLength = 12;
+    public const int PasswordMaxLength = 128;
+
+    private static readonly PasswordHasher<PasswordAccount> PasswordHasher = new();
+
+    // Verified against when the email is unknown, so an unknown email takes as long as a wrong password.
+    private static readonly Lazy<string> UnknownAccountHash = new(
+        () => PasswordHasher.HashPassword(null!, Guid.NewGuid().ToString()));
+
     public async Task<ServiceUser> CreateUserIfNotExistsAsync(
         ServiceId serviceId,
         long telegramId,
@@ -311,6 +347,135 @@ public class UserIdentityService(
             user.GoogleAccount?.Email);
     }
 
+    public async Task<ServiceUser> SetPasswordAccountAsync(
+        ServiceId serviceId,
+        string email,
+        string password,
+        SignUpAttribution signUp,
+        CancellationToken cancellationToken)
+    {
+        EnsureServiceIsKnown(serviceId);
+        email = NormalizeEmail(email);
+        if (password is not { Length: >= PasswordMinLength and <= PasswordMaxLength })
+        {
+            throw new BadRequestException(
+                nameof(password),
+                string.Format(Errors.InvalidPasswordLength, PasswordMinLength, PasswordMaxLength));
+        }
+
+        var userId = await SetPasswordAccountCoreAsync(serviceId, email, password, cancellationToken);
+
+        var storedSource = await EnsureUserServiceRecordedAsync(userId, serviceId, signUp, cancellationToken);
+
+        return new ServiceUser(userId, storedSource);
+    }
+
+    private async Task<Guid> SetPasswordAccountCoreAsync(
+        ServiceId serviceId,
+        string email,
+        string password,
+        CancellationToken cancellationToken)
+    {
+        var existingAccount = await context.PasswordAccounts
+            .SingleOrDefaultAsync(x => x.Email == email, cancellationToken);
+
+        if (existingAccount is not null)
+        {
+            // Callers set the same password again on every start (Boards, from config): rehash only
+            // when it has changed, so the account's PasswordChangedAt means what it says.
+            if (PasswordHasher.VerifyHashedPassword(existingAccount, existingAccount.PasswordHash, password)
+                != PasswordVerificationResult.Success)
+            {
+                existingAccount.PasswordHash = PasswordHasher.HashPassword(existingAccount, password);
+                existingAccount.PasswordChangedAt = dateTimeProvider.UtcNow;
+                await context.SaveChangesAsync(cancellationToken);
+            }
+
+            return existingAccount.UserId;
+        }
+
+        var newUser = CreateUser(userName: null, givenName: email.Split('@')[0], familyName: null);
+        var newAccount = new PasswordAccount
+        {
+            Email = email,
+            UserId = newUser.Id,
+            PasswordHash = string.Empty,
+            CreatedAt = newUser.CreatedAt,
+            PasswordChangedAt = newUser.CreatedAt,
+        };
+        newAccount.PasswordHash = PasswordHasher.HashPassword(newAccount, password);
+
+        context.Users.Add(newUser);
+        context.PasswordAccounts.Add(newAccount);
+
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+            metrics.RecordUserRegistered(IdentityMetrics.MethodPassword, serviceId);
+            return newUser.Id;
+        }
+        catch (DbUpdateException e) when (IsUniqueViolation(e))
+        {
+            // Lost a race with a concurrent call for the same email - set the password on the row that won.
+            context.Entry(newUser).State = EntityState.Detached;
+            context.Entry(newAccount).State = EntityState.Detached;
+
+            return await SetPasswordAccountCoreAsync(serviceId, email, password, cancellationToken);
+        }
+    }
+
+    public async Task<Guid?> AuthenticateByPasswordAsync(
+        ServiceId serviceId,
+        string email,
+        string password,
+        CancellationToken cancellationToken)
+    {
+        EnsureServiceIsKnown(serviceId);
+        email = (email ?? string.Empty).Trim().ToLowerInvariant();
+        password ??= string.Empty;
+
+        var account = await context.PasswordAccounts
+            .SingleOrDefaultAsync(x => x.Email == email, cancellationToken);
+
+        var result = PasswordHasher.VerifyHashedPassword(
+            account!,
+            account?.PasswordHash ?? UnknownAccountHash.Value,
+            password);
+
+        if (account is null || result == PasswordVerificationResult.Failed)
+        {
+            logger.LogWarning(
+                "Password authentication from {ServiceId} failed for {Email}: {Reason}",
+                serviceId,
+                email,
+                account is null ? "unknown email" : "wrong password");
+
+            return null;
+        }
+
+        if (result == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            account.PasswordHash = PasswordHasher.HashPassword(account, password);
+            await context.SaveChangesAsync(cancellationToken);
+        }
+
+        await EnsureUserServiceRecordedAsync(account.UserId, serviceId, SignUpAttribution.None, cancellationToken);
+
+        return account.UserId;
+    }
+
+    private static string NormalizeEmail(string? email)
+    {
+        email = email?.Trim().ToLowerInvariant();
+        var at = email?.IndexOf('@') ?? -1;
+
+        return email is { Length: <= PasswordAccount.EmailMaxLength } && at > 0 && at < email.Length - 1
+            ? email
+            : throw new BadRequestException(
+                nameof(email),
+                string.Format(Errors.InvalidEmail, PasswordAccount.EmailMaxLength));
+    }
+
     private static string? NormalizeOptional(string? value, string fieldName, int maxLength)
     {
         value = value?.Trim();
@@ -409,7 +574,8 @@ public class UserIdentityService(
     private async Task MarkMergedIfNoAccountsLeftAsync(Guid previousUserId, Guid userId, CancellationToken cancellationToken)
     {
         var accountsLeft = await context.TelegramAccounts.CountAsync(x => x.UserId == previousUserId, cancellationToken)
-            + await context.GoogleAccounts.CountAsync(x => x.UserId == previousUserId, cancellationToken);
+            + await context.GoogleAccounts.CountAsync(x => x.UserId == previousUserId, cancellationToken)
+            + await context.PasswordAccounts.CountAsync(x => x.UserId == previousUserId, cancellationToken);
 
         if (accountsLeft > 1)
         {

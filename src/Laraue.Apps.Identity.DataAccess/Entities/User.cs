@@ -4,7 +4,7 @@ namespace Laraue.Apps.Identity.DataAccess.Entities;
 
 /// <summary>
 /// A global Laraue user identity, shared across every consuming service. The row itself carries no
-/// credential - see <see cref="TelegramAccount"/>/<see cref="GoogleAccount"/> for how a user actually
+/// credential - see <see cref="TelegramAccount"/>/<see cref="GoogleAccount"/>/<see cref="PasswordAccount"/> for how a user actually
 /// authenticates.
 /// </summary>
 public class User
@@ -72,4 +72,10 @@ public class User
     /// The user's Google account, if linked. At most one per user, same as <see cref="TelegramAccount"/>.
     /// </summary>
     public GoogleAccount? GoogleAccount { get; set; }
+
+    /// <summary>
+    /// The user's email/password sign-in, if set (BRD-383). At most one per user, same as
+    /// <see cref="TelegramAccount"/>.
+    /// </summary>
+    public PasswordAccount? PasswordAccount { get; set; }
 }

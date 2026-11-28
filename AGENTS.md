@@ -25,7 +25,7 @@ Google ID token's `sub` claim (`GoogleAccount` table). The **caller** verifies t
 this service never sees the raw token and has no Google config. Signing up with Google and with
 Telegram creates *different* global users.
 
-**Stage 3 (this state)**: account linking (BRD-218) - `LinkTelegramAccount`/`LinkGoogleAccount` add
+**Stage 3**: account linking (BRD-218) - `LinkTelegramAccount`/`LinkGoogleAccount` add
 the missing account to an existing global user, at most one Telegram and one Google account per
 user. Business outcomes come back as a `LinkAccountResult` value (linked / moved / not moved
 because its owner is used by another service / user already has another account of that kind), not as gRPC errors, so the caller
@@ -39,6 +39,19 @@ only caller, would always set it). The owner left behind is not deleted: if the 
 sign-in account, `User.MergedIntoUserId`/`MergedAt` record which user they were absorbed into (a
 trail for support/analytics and for later token revocation); an owner who keeps their other account
 stays a regular user.
+
+**Stage 4 (this state)**: email/password accounts (BRD-383) - `SetPasswordAccount` creates a global user with a
+`PasswordAccount` for an unknown email (profile `GivenName` = the email's local part) or replaces the password of a
+known one, and `AuthenticateByPassword` checks an email/password pair. Both record the calling service as used. There's
+no separate sign-up and no "reset password" flow: the **caller** decides who gets an account and what its password is
+(Boards sets its app review accounts from its own config at startup, so a reviewer of an MCP directory can sign in
+without Telegram or Google). This service doesn't know where an account came from. Emails are stored trimmed and
+lower-cased. Passwords are 12-128 characters, stored only as an ASP.NET Core Identity `PasswordHasher` hash, and
+`SetPasswordAccount` with the same password again changes nothing (callers call it on every start). An unknown email
+and a wrong password both fail with the same `UNAUTHENTICATED` status and message, and an unknown email is verified
+against a throwaway hash so both take about as long; each failure is logged as a warning (the email, never the
+password). There is no rate limit here: it's internal gRPC, and the public endpoint in front of it (Boards) limits
+attempts.
 
 **Profile** (BRD-220): `User.UserName`/`GivenName`/`FamilyName` are the user's own profile, filled
 once from the account the user is created with (Telegram username/first/last name; Google given/family
@@ -101,6 +114,9 @@ needs it.
   token's `sub` claim - stable and never reused, unlike `Email`, which the account owner can
   change). Profile fields (`Email`/`Name`/`GivenName`/`FamilyName`) use the ID token's standard
   claim names and are refreshed on every call, same as `TelegramAccount`'s.
+- `PasswordAccount` - an email/password sign-in (BRD-383), keyed by `Email` (lower-cased), with `PasswordHash`,
+  `CreatedAt` and `PasswordChangedAt` (moves only when `SetPasswordAccount` gets a different password). At most one
+  per user, like the other two.
 - At most one `TelegramAccount` and one `GoogleAccount` per user: `User.TelegramAccount`/
   `User.GoogleAccount` are one-to-one navigations, backed by unique indexes on each table's `user_id`
   (BRD-223). Account linking checks this itself and returns "already has another account", so the
@@ -138,7 +154,7 @@ InternalApiHost note below) directly, only through its own `Host{Services}` proj
 - `src/Laraue.Apps.Identity.DataAccess` - EF Core `DatabaseContext`, entities, migrations, and the
   static seed data (`Data/ServicesData.cs`).
 - `src/Laraue.Apps.Identity.Internal.Contracts` - the `.proto` service-to-service contract
-  (`Protos/user_identity.proto`, `UserIdentityService.CreateUserIfNotExists`/`CreateUserIfNotExistsByGoogle`/`LinkTelegramAccount`/`LinkGoogleAccount`/`GetUserProfile`/`UpdateUserProfile`) plus its generated
+  (`Protos/user_identity.proto`, `UserIdentityService.CreateUserIfNotExists`/`CreateUserIfNotExistsByGoogle`/`LinkTelegramAccount`/`LinkGoogleAccount`/`GetUserProfile`/`UpdateUserProfile`/`SetPasswordAccount`/`AuthenticateByPassword`) plus its generated
   stubs, built with `GrpcServices="Both"` so it ships both the client stub (for callers like
   `Laraue.Apps.Boards`) and the server base class from one package. `IsPackable=true` - published to
   NuGet.org as `Laraue.Apps.Identity.Internal.Contracts` via `.github/workflows/nuget-publish.yml`
@@ -184,7 +200,7 @@ InternalApiHost note below) directly, only through its own `Host{Services}` proj
   would, not the business-logic interface directly. Same per-test pattern as Boards: every test
   starts with `using var testScope = host.CreateTestScope();` - `InternalApiTestHostScope`'s
   constructor calls `DbExtensions.CleanDatabase` (wipes `UserServices`/`TelegramAccounts`/
-  `GoogleAccounts`/`Users`, not the seeded `Services` table), and `testScope.Database` is the
+  `GoogleAccounts`/`PasswordAccounts`/`Users`, not the seeded `Services` table), and `testScope.Database` is the
   (no-tracking) `DatabaseContext` for direct assertions. Test classes are marked
   `[Collection("IntegrationTest")]` so they never run in parallel against the shared test database.
 
@@ -196,12 +212,12 @@ Prometheus metrics on `InternalApiHost`'s `/_metrics` (health port), `System.Dia
 - **Naming**: dotted `identity.<noun>.<verb or state>`; the exporter makes counters `identity_<noun>_<verb>_total`.
   A new counter goes into `IdentityMetrics` (`Services/Metrics`) with a typed `Record...` method.
 - **Counters are events**, recorded after the row is saved (a lost insert race records nothing):
-  `identity_users_registered_total{method,service}` (method telegram|google, service = the caller the user signed up
+  `identity_users_registered_total{method,service}` (method telegram|google|password, service = the caller the user signed up
   from), `identity_service_users_added_total{service}` (a user's first call from a service, new or existing user),
   `identity_accounts_linked_total{provider,outcome}`.
 - **Gauges are state**, read from the database so they survive a restart (`IdentityStateMetrics` in
   `InternalApiServices`, refreshed every 30 s): `identity_users` (total, absorbed users excluded),
-  `identity_users_by_source{source}` (telegram only | google only | both - the accounts, not the sign-up source),
+  `identity_users_by_source{source}` (telegram only | google only | both - the accounts, not the sign-up source; a password-only user is in `identity_users` but in none of these),
   `identity_service_users{service}` (a user of several services counts in each),
   `identity_service_users_by_sign_up_source{service, source}` (`UserService.Source`: each service's
   `MaxSignUpSourcesPerService` most common sources, `other` for the rest, `none` without one - sources are free values,

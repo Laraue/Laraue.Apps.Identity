@@ -163,6 +163,48 @@ public sealed class UserIdentityGrpcService(IUserIdentityService userIdentitySer
         return ToGetUserProfileResponse(profile);
     }
 
+    public override async Task<Internal.Contracts.CreateUserIfNotExistsResponse> SetPasswordAccount(
+        Internal.Contracts.SetPasswordAccountRequest request,
+        ServerCallContext context)
+    {
+        ServiceUser user;
+
+        try
+        {
+            user = await userIdentityService.SetPasswordAccountAsync(
+                ReadDomainServiceId(context),
+                request.Email,
+                request.Password,
+                new SignUpAttribution(
+                    request.HasSource ? request.Source : null,
+                    request.HasLandingUrl ? request.LandingUrl : null,
+                    request.HasReferrer ? request.Referrer : null),
+                context.CancellationToken);
+        }
+        catch (BadRequestException ex)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
+        }
+
+        return ToResponse(user);
+    }
+
+    public override async Task<Internal.Contracts.AuthenticateByPasswordResponse> AuthenticateByPassword(
+        Internal.Contracts.AuthenticateByPasswordRequest request,
+        ServerCallContext context)
+    {
+        var userId = await userIdentityService.AuthenticateByPasswordAsync(
+            ReadDomainServiceId(context),
+            request.Email,
+            request.Password,
+            context.CancellationToken);
+
+        // One status and message for an unknown email and a wrong password.
+        return userId is { } id
+            ? new Internal.Contracts.AuthenticateByPasswordResponse { UserId = id.ToString() }
+            : throw new RpcException(new Status(StatusCode.Unauthenticated, "Invalid email or password."));
+    }
+
     private static Internal.Contracts.GetUserProfileResponse ToGetUserProfileResponse(UserProfile profile)
     {
         var response = new Internal.Contracts.GetUserProfileResponse
