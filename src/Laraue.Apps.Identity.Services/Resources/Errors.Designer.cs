@@ -103,5 +103,23 @@ namespace Laraue.Apps.Identity.Services.Resources {
                 return ResourceManager.GetString("ValueTooLong", resourceCulture);
             }
         }
+    
+        /// <summary>
+        ///   Looks up a localized string similar to Email must be an address with an &apos;@&apos;, at most {0} characters.
+        /// </summary>
+        internal static string InvalidEmail {
+            get {
+                return ResourceManager.GetString("InvalidEmail", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Password must be {0} to {1} characters.
+        /// </summary>
+        internal static string InvalidPasswordLength {
+            get {
+                return ResourceManager.GetString("InvalidPasswordLength", resourceCulture);
+            }
+        }
     }
 }

@@ -53,6 +53,18 @@ service UserIdentityService {
   // updated profile, as GetUserProfile would. Fails with NOT_FOUND for an unknown user_id and
   // INVALID_ARGUMENT for an invalid value.
   rpc UpdateUserProfile (UpdateUserProfileRequest) returns (GetUserProfileResponse);
+
+  // Sets the password of an email/password account (BRD-383): creates a new global user with the account
+  // if the email is unknown (its given_name is the email's local part), otherwise replaces the account's
+  // password. Either way, records the calling service as used by the user. There's no separate sign-up:
+  // the caller decides who gets an account (Boards: its app review accounts, from its own config). The
+  // email is compared case-insensitively. Fails with INVALID_ARGUMENT for an invalid email or password.
+  rpc SetPasswordAccount (SetPasswordAccountRequest) returns (CreateUserIfNotExistsResponse);
+
+  // Checks an email/password pair and returns the global user it belongs to, recording the calling
+  // service as used by them. Fails with UNAUTHENTICATED, the same status and message, for an unknown
+  // email and for a wrong password, so a caller can't tell which one it was.
+  rpc AuthenticateByPassword (AuthenticateByPasswordRequest) returns (AuthenticateByPasswordResponse);
 }
 
 enum ServiceId {
@@ -182,4 +194,26 @@ message UpdateUserProfileRequest {
   optional string family_name = 3;
   // Required, up to 257 characters.
   string display_name = 4;
+}
+
+message SetPasswordAccountRequest {
+  // Required, an address with an '@', up to 320 characters.
+  string email = 1;
+  // Required, 12 to 128 characters.
+  string password = 2;
+
+  // Where the user came to the calling service from - see CreateUserIfNotExistsRequest.source/landing_url/referrer.
+  optional string source = 3;
+  optional string landing_url = 4;
+  optional string referrer = 5;
+}
+
+message AuthenticateByPasswordRequest {
+  string email = 1;
+  string password = 2;
+}
+
+message AuthenticateByPasswordResponse {
+  // The global Laraue user id (GUID, string form).
+  string user_id = 1;
 }

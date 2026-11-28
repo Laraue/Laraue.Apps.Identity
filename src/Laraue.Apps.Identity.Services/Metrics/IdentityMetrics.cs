@@ -15,6 +15,7 @@ public sealed class IdentityMetrics
 
     public const string MethodTelegram = "telegram";
     public const string MethodGoogle = "google";
+    public const string MethodPassword = "password";
 
     private readonly Counter<long> _usersRegistered;
     private readonly Counter<long> _serviceUsersAdded;
@@ -26,7 +27,7 @@ public sealed class IdentityMetrics
 
         _usersRegistered = meter.CreateCounter<long>(
             "identity.users.registered",
-            description: "New global users, by sign-in method (telegram, google) and the service they signed up from.");
+            description: "New global users, by sign-in method (telegram, google, password) and the service they signed up from.");
 
         _serviceUsersAdded = meter.CreateCounter<long>(
             "identity.service.users.added",

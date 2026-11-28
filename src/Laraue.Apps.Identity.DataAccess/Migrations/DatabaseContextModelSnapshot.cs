@@ -67,6 +67,41 @@ namespace Laraue.Apps.Identity.DataAccess.Migrations
                     b.ToTable("google_accounts", (string)null);
                 });
 
+            modelBuilder.Entity("Laraue.Apps.Identity.DataAccess.Entities.PasswordAccount", b =>
+                {
+                    b.Property<string>("Email")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("email");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime>("PasswordChangedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("password_changed_at");
+
+                    b.Property<string>("PasswordHash")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("password_hash");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Email")
+                        .HasName("pk_password_accounts");
+
+                    b.HasIndex("UserId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_password_accounts_user_id");
+
+                    b.ToTable("password_accounts", (string)null);
+                });
+
             modelBuilder.Entity("Laraue.Apps.Identity.DataAccess.Entities.Service", b =>
                 {
                     b.Property<int>("Id")
@@ -249,6 +284,18 @@ namespace Laraue.Apps.Identity.DataAccess.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Laraue.Apps.Identity.DataAccess.Entities.PasswordAccount", b =>
+                {
+                    b.HasOne("Laraue.Apps.Identity.DataAccess.Entities.User", "User")
+                        .WithOne("PasswordAccount")
+                        .HasForeignKey("Laraue.Apps.Identity.DataAccess.Entities.PasswordAccount", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_password_accounts_users_user_id");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("Laraue.Apps.Identity.DataAccess.Entities.TelegramAccount", b =>
                 {
                     b.HasOne("Laraue.Apps.Identity.DataAccess.Entities.User", "User")
@@ -294,6 +341,8 @@ namespace Laraue.Apps.Identity.DataAccess.Migrations
             modelBuilder.Entity("Laraue.Apps.Identity.DataAccess.Entities.User", b =>
                 {
                     b.Navigation("GoogleAccount");
+
+                    b.Navigation("PasswordAccount");
 
                     b.Navigation("TelegramAccount");
                 });

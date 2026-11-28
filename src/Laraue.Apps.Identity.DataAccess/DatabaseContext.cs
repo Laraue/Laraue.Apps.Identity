@@ -15,6 +15,7 @@ public class DatabaseContext : DbContext
     public required DbSet<Service> Services { get; set; }
     public required DbSet<TelegramAccount> TelegramAccounts { get; set; }
     public required DbSet<GoogleAccount> GoogleAccounts { get; set; }
+    public required DbSet<PasswordAccount> PasswordAccounts { get; set; }
     public required DbSet<UserService> UserServices { get; set; }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -31,6 +32,11 @@ public class DatabaseContext : DbContext
         modelBuilder.Entity<GoogleAccount>(builder =>
         {
             builder.HasKey(x => x.GoogleSubject);
+        });
+
+        modelBuilder.Entity<PasswordAccount>(builder =>
+        {
+            builder.HasKey(x => x.Email);
         });
 
         modelBuilder.Entity<User>(builder =>
